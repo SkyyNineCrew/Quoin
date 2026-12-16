@@ -99,7 +99,46 @@ fn test_invalid_fee_tier_fails() {
     env.ledger().with_mut(|l| l.timestamp = 1000);
     let (client, admin, _, _) = setup(&env);
     let (ta, tb) = make_tokens(&env, &admin);
-    let result = client.try_create_pool(&admin, &ta, &tb, &99u32, &(1i128 << 64));
+    for fee_tier in [99u32, 101u32] {
+        let result = client.try_create_pool(&admin, &ta, &tb, &fee_tier, &(1i128 << 64));
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn test_fee_tier_minimum_is_accepted() {
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.timestamp = 1000);
+    let (client, admin, _, _) = setup(&env);
+    let (ta, tb) = make_tokens(&env, &admin);
+
+    client.create_pool(&admin, &ta, &tb, &5u32, &(1i128 << 64));
+
+    let pool = client.get_pool(&ta, &tb).unwrap();
+    assert_eq!(pool.fee_tier, 5);
+}
+
+#[test]
+fn test_fee_tier_maximum_is_accepted() {
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.timestamp = 1000);
+    let (client, admin, _, _) = setup(&env);
+    let (ta, tb) = make_tokens(&env, &admin);
+
+    client.create_pool(&admin, &ta, &tb, &100u32, &(1i128 << 64));
+
+    let pool = client.get_pool(&ta, &tb).unwrap();
+    assert_eq!(pool.fee_tier, 100);
+}
+
+#[test]
+fn test_fee_tier_below_minimum_fails() {
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.timestamp = 1000);
+    let (client, admin, _, _) = setup(&env);
+    let (ta, tb) = make_tokens(&env, &admin);
+
+    let result = client.try_create_pool(&admin, &ta, &tb, &4u32, &(1i128 << 64));
     assert!(result.is_err());
 }
 
