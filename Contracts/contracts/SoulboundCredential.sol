@@ -19,6 +19,11 @@ contract SoulboundCredential is ERC721, Ownable {
     mapping(uint256 => string) public revocationReason;
     mapping(uint256 => bool) private _everMinted;
 
+    /// @dev Maximum number of credentials a single `revokeBatch` call may
+    ///      touch. Bounds issuer batch work so it cannot exceed the block gas
+    ///      limit (CT-07).
+    uint256 public constant MAX_REVOKE_BATCH = 100;
+
     event CredentialIssued(address indexed to, uint256 indexed tokenId, uint64 expiresAt);
     event CredentialRevoked(uint256 indexed tokenId, uint64 timestamp, string reason);
     event CredentialExpired(uint256 indexed tokenId, uint64 expiredAt);
@@ -93,7 +98,9 @@ contract SoulboundCredential is ERC721, Ownable {
 
     /// @dev Issuer can revoke several credentials in one call. Tokens that are
     ///      already revoked are skipped instead of reverting the whole batch.
+    ///      The batch size is bounded by `MAX_REVOKE_BATCH` (CT-07).
     function revokeBatch(uint256[] calldata tokenIds) external onlyOwner {
+        require(tokenIds.length <= MAX_REVOKE_BATCH, "SBT: batch size exceeds limit");
         for (uint256 i = 0; i < tokenIds.length; ) {
             uint256 tokenId = tokenIds[i];
             require(_exists(tokenId), "SBT: token does not exist");
@@ -113,7 +120,8 @@ contract SoulboundCredential is ERC721, Ownable {
 
     /// @dev Re-issue a credential after revocation or expiration.
     ///      Atomically burns the old token (if it still exists) and mints a fresh one.
-    ///      Clears all state of the old token to prevent stale data.
+    ///      The old token keeps its revocation/expiration history so the record
+    ///      stays queryable, while no longer being treated as active (CT-08).
     function reissue(
         address newHolder,
         uint256 oldTokenId,
@@ -127,11 +135,10 @@ contract SoulboundCredential is ERC721, Ownable {
 
         if (_exists(oldTokenId)) {
             _burn(oldTokenId);
-            // Clean up all state atomically
-            delete expiration[oldTokenId];
-            delete revoked[oldTokenId];
-            delete revokedAt[oldTokenId];
-            delete revocationReason[oldTokenId];
+            // History (revocation record, expiration) is intentionally kept so the
+            // old credential's record remains queryable after re-issuance (CT-08).
+            // The burned token can never be active again: it no longer exists and
+            // `_everMinted` blocks reuse of its token id.
         }
 
         // Same ordering rule as {issue}: the expiry is part of the credential's
@@ -145,6 +152,10 @@ contract SoulboundCredential is ERC721, Ownable {
     // ── Transfer / approval overrides (all blocked) ────────────────────
 
     function _transfer(address, address, uint256) internal pure override {
+        revert("SBT: non-transferable");
+    }
+
+    function transferFrom(address, address, uint256) public pure override {
         revert("SBT: non-transferable");
     }
 
@@ -179,8 +190,11 @@ contract SoulboundCredential is ERC721, Ownable {
         return false;
     }
 
-    /// @dev Returns true if the credential has been revoked.
+    /// @dev Returns true if the credential has been revoked. Credential ids that
+    ///      were never issued report `false`, so revoked status is never implied
+    ///      for unknown tokens (CT-06).
     function isRevoked(uint256 tokenId) external view returns (bool) {
+        if (!_everMinted[tokenId]) return false;
         return revoked[tokenId];
     }
 
@@ -192,7 +206,10 @@ contract SoulboundCredential is ERC721, Ownable {
     }
 
     /// @dev Returns the full revocation record: (revoked, timestamp, reason).
+    ///      Unknown token ids report an empty record (CT-06); burned tokens keep
+    ///      their historical record after reissue (CT-08).
     function revocationRecord(uint256 tokenId) external view returns (bool revoked_, uint64 timestamp_, string memory reason_) {
+        if (!_everMinted[tokenId]) return (false, 0, "");
         return (revoked[tokenId], revokedAt[tokenId], revocationReason[tokenId]);
     }
 

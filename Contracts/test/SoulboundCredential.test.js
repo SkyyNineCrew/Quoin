@@ -246,15 +246,22 @@ describe("SoulboundCredential", function () {
         .to.be.revertedWith("Ownable: caller is not the owner");
     });
 
-    it("should clear old token state completely after reissue", async () => {
-      await sbt.issue(alice.address, TOKEN_ID, FUTURE);
+    it("should keep old token history queryable after reissue", async () => {
+      await sbt.issue(alice.address, TOKEN_ID, PAST);
       await sbt.revokeWithReason(TOKEN_ID, "test revocation");
       await sbt.reissue(bob.address, TOKEN_ID, 2, FUTURE);
 
-      // Old token state should be cleared
-      const [revoked, , ] = await sbt.revocationRecord(TOKEN_ID);
-      expect(revoked).to.equal(false);
-      expect(await sbt.expiration(TOKEN_ID)).to.equal(0);
+      // Old token is burned and never reports as active again
+      await expect(sbt.ownerOf(TOKEN_ID)).to.be.reverted;
+      expect(await sbt.valid(TOKEN_ID)).to.equal(false);
+
+      // ...but its revocation/expiration history stays queryable (CT-08)
+      const [revoked, timestamp, reason] = await sbt.revocationRecord(TOKEN_ID);
+      expect(revoked).to.equal(true);
+      expect(timestamp).to.be.gt(0);
+      expect(reason).to.equal("test revocation");
+      expect(await sbt.isRevoked(TOKEN_ID)).to.equal(true);
+      expect(await sbt.expiration(TOKEN_ID)).to.equal(PAST);
     });
   });
 
@@ -348,6 +355,23 @@ describe("SoulboundCredential", function () {
   // ── Batch revocation scenarios (via sequential calls) ──────────────────
 
   describe("Batch revocation scenarios", function () {
+    it("should enforce the revokeBatch size limit and its boundary", async () => {
+      const limit = Number(await sbt.MAX_REVOKE_BATCH());
+
+      // Exactly at the documented maximum: allowed
+      const maxIds = Array.from({ length: limit }, (_, i) => 1000 + i);
+      for (const id of maxIds) {
+        await sbt.issue(alice.address, id, FUTURE);
+      }
+      await sbt.revokeBatch(maxIds);
+      expect(await sbt.isRevoked(maxIds[limit - 1])).to.equal(true);
+
+      // One over the maximum: rejected
+      const overIds = Array.from({ length: limit + 1 }, (_, i) => 2000 + i);
+      await expect(sbt.revokeBatch(overIds))
+        .to.be.revertedWith("SBT: batch size exceeds limit");
+    });
+
     it("should handle sequential revocations correctly", async () => {
       const tokenIds = [100, 101, 102, 103, 104];
       for (const id of tokenIds) {
@@ -402,6 +426,13 @@ describe("SoulboundCredential", function () {
   // ── Transfers blocked ─────────────────────────────────────────────────
 
   describe("Non-transferable", function () {
+    it("should block transferFrom", async () => {
+      await sbt.issue(alice.address, TOKEN_ID, FUTURE);
+      await expect(
+        sbt.connect(alice).transferFrom(alice.address, bob.address, TOKEN_ID)
+      ).to.be.revertedWith("SBT: non-transferable");
+    });
+
     it("should block safeTransferFrom", async () => {
       await sbt.issue(alice.address, TOKEN_ID, FUTURE);
       await expect(
@@ -437,6 +468,12 @@ describe("SoulboundCredential", function () {
   describe("Validity helper", function () {
     it("should return false for non-existent token", async () => {
       expect(await sbt.valid(999)).to.equal(false);
+    });
+
+    it("should report revoked status false for unknown token ids", async () => {
+      expect(await sbt.isRevoked(888)).to.equal(false);
+      expect(await sbt.valid(888)).to.equal(false);
+      expect(await sbt.isExpired(888)).to.equal(false);
     });
 
     it("should return true for valid credential", async () => {
@@ -476,11 +513,18 @@ describe("SoulboundCredential", function () {
       expect(reason).to.equal("security incident");
     });
 
-    it("should clear revocation record after reissue", async () => {
+    it("should keep revocation record after reissue (history preserved)", async () => {
       await sbt.issue(alice.address, TOKEN_ID, FUTURE);
       await sbt.revokeWithReason(TOKEN_ID, "old credential");
       await sbt.reissue(bob.address, TOKEN_ID, 2, FUTURE);
       const [isRevoked, timestamp, reason] = await sbt.revocationRecord(TOKEN_ID);
+      expect(isRevoked).to.equal(true);
+      expect(timestamp).to.be.gt(0);
+      expect(reason).to.equal("old credential");
+    });
+
+    it("should report an empty revocation record for unknown token ids", async () => {
+      const [isRevoked, timestamp, reason] = await sbt.revocationRecord(4242);
       expect(isRevoked).to.equal(false);
       expect(timestamp).to.equal(0);
       expect(reason).to.equal("");
