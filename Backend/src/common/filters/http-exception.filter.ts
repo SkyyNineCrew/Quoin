@@ -110,14 +110,27 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
       if (typeof res === 'object' && res !== null) {
         const resObj = res as Record<string, unknown>;
-        message = Array.isArray(resObj.message)
-          ? (resObj.message as string[]).join('; ')
-          : String(resObj.message ?? exception.message);
-        if (Array.isArray(resObj.message) && resObj.message.length > 1) {
-          details = resObj.message;
+        const fallbackMessage =
+          this.defaultMessageForStatus(status) ?? 'Request failed';
+
+        if (Array.isArray(resObj.message)) {
+          const messages = resObj.message
+            .map((item) => this.normalizeMessage(item, ''))
+            .filter(Boolean);
+          message = messages.length > 0 ? messages.join('; ') : fallbackMessage;
+          details = messages.length > 0 ? messages : null;
+        } else {
+          message = this.normalizeMessage(
+            resObj.message ?? exception.message,
+            fallbackMessage,
+          );
+          details = resObj.details ?? null;
         }
       } else {
-        message = String(res);
+        message = this.normalizeMessage(
+          res,
+          this.defaultMessageForStatus(status) ?? 'Request failed',
+        );
       }
 
       return {
@@ -134,18 +147,57 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // ── 3. Unexpected / unhandled error ──────────────────────────────────────
     const isProduction = process.env.NODE_ENV === 'production';
+    const genericMessage =
+      'An unexpected error occurred. Please try again later.';
+    const rawMessage =
+      exception instanceof Error
+        ? exception.message
+        : typeof exception === 'string'
+          ? exception
+          : '';
+    const safeMessage = this.normalizeMessage(rawMessage, genericMessage);
+
     return {
       success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       errorCode: ApiErrorCode.INTERNAL_SERVER_ERROR,
-      message: isProduction
-        ? 'An unexpected error occurred. Please try again later.'
-        : (exception instanceof Error ? exception.message : String(exception)),
+      message: isProduction ? genericMessage : safeMessage,
       details: null,
       correlationId,
       timestamp,
       path,
     };
+  }
+
+  private normalizeMessage(value: unknown, fallback: string): string {
+    if (value === undefined || value === null) {
+      return fallback;
+    }
+
+    const raw = Array.isArray(value)
+      ? value.map((item) => String(item)).join('; ')
+      : String(value);
+    const sanitized = raw
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*at\s/.test(line))
+      .join(' ')
+      .trim();
+
+    return sanitized || fallback;
+  }
+
+  private defaultMessageForStatus(status: number): string | undefined {
+    const messages: Record<number, string> = {
+      400: 'Bad Request',
+      401: 'Unauthorized',
+      403: 'Forbidden',
+      404: 'Not Found',
+      409: 'Conflict',
+      422: 'Unprocessable Entity',
+      429: 'Too many requests. Please slow down.',
+      500: 'An unexpected error occurred. Please try again later.',
+    };
+    return messages[status];
   }
 
   private httpStatusToErrorCode(status: number): ApiErrorCode {
