@@ -83,7 +83,7 @@ export class AiService {
         error instanceof Error ? error.message : String(error),
         [prompt, typeof dto?.prompt === 'string' ? dto.prompt : ''],
       );
-      this.logger.warn(
+      this.logger.error(
         `AI provider request failed (${errorName}): ${safeMessage}`,
       );
 
@@ -147,6 +147,22 @@ export class AiService {
       const compact = value.replace(/\s+/g, ' ').trim();
       if (compact && compact !== value) {
         safe = safe.split(compact).join('[redacted-prompt]');
+      }
+    }
+
+    for (const key of [
+      'OPENAI_API_KEY',
+      'LLM_API_KEY',
+      'JWT_SECRET',
+      'DB_PASSWORD',
+      'REDIS_PASSWORD',
+      'VAULT_TOKEN',
+      'WEBHOOK_SECRET_KEY',
+      'AUDIT_LOG_HMAC_KEY',
+    ]) {
+      const secret = process.env[key];
+      if (secret && secret.length >= 4) {
+        safe = safe.split(secret).join('[redacted-secret]');
       }
     }
 

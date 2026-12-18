@@ -233,8 +233,8 @@ describe('AI Provider Integration', () => {
       jest
         .spyOn(fallbackProvider, 'generate')
         .mockRejectedValue(providerError);
-      const warnSpy = jest
-        .spyOn(Logger.prototype, 'warn')
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
 
       const result = await service.handlePrompt({ prompt });
@@ -243,8 +243,8 @@ describe('AI Provider Integration', () => {
         response: expect.stringContaining('unavailable'),
         degraded: true,
       });
-      expect(warnSpy).toHaveBeenCalled();
-      const logged = warnSpy.mock.calls
+      expect(errorSpy).toHaveBeenCalled();
+      const logged = errorSpy.mock.calls
         .map((call) => call.map((part) => String(part)).join(' '))
         .join(' ');
 
