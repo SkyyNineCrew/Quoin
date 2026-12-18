@@ -25,6 +25,18 @@ export class AiCacheService {
   }
 
   buildKey(input: string, model: string) {
-    return `ai:${model}:${createHash('sha256').update(input).digest('hex')}`;
+    const normalizedInput = this.normalize(input);
+    const normalizedModel = this.normalize(model);
+    const digest = createHash('sha256')
+      .update(JSON.stringify([normalizedModel, normalizedInput]))
+      .digest('hex');
+
+    return `ai:${normalizedModel}:${digest}`;
+  }
+
+  private normalize(value: string): string {
+    return String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 }

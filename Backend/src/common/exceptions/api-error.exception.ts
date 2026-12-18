@@ -61,6 +61,33 @@ export interface ApiErrorBody {
  * Usage:
  *   throw new ApiError(HttpStatus.NOT_FOUND, ApiErrorCode.WORKFLOW_NOT_FOUND, 'Workflow not found');
  */
+export const DEFAULT_ERROR_MESSAGES: Readonly<Record<number, string>> = {
+  [HttpStatus.BAD_REQUEST]: 'Bad Request',
+  [HttpStatus.UNAUTHORIZED]: 'Unauthorized',
+  [HttpStatus.FORBIDDEN]: 'Forbidden',
+  [HttpStatus.NOT_FOUND]: 'Not Found',
+  [HttpStatus.METHOD_NOT_ALLOWED]: 'Method Not Allowed',
+  [HttpStatus.REQUEST_TIMEOUT]: 'Request Timeout',
+  [HttpStatus.CONFLICT]: 'Conflict',
+  [HttpStatus.GONE]: 'Gone',
+  [HttpStatus.PAYLOAD_TOO_LARGE]: 'Payload Too Large',
+  [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: 'Unsupported Media Type',
+  [HttpStatus.UNPROCESSABLE_ENTITY]: 'Unprocessable Entity',
+  [HttpStatus.TOO_MANY_REQUESTS]: 'Too many requests. Please slow down.',
+  [HttpStatus.INTERNAL_SERVER_ERROR]:
+    'An unexpected error occurred. Please try again later.',
+  [HttpStatus.BAD_GATEWAY]: 'Bad Gateway',
+  [HttpStatus.SERVICE_UNAVAILABLE]: 'Service Unavailable',
+  [HttpStatus.GATEWAY_TIMEOUT]: 'Gateway Timeout',
+};
+
+export function getDefaultErrorMessage(statusCode: number): string {
+  return (
+    DEFAULT_ERROR_MESSAGES[statusCode] ??
+    (statusCode >= 500 ? DEFAULT_ERROR_MESSAGES[500] : 'Request failed')
+  );
+}
+
 export class ApiError extends HttpException {
   public readonly errorCode: ApiErrorCode | string;
   public readonly details?: unknown;
@@ -73,7 +100,19 @@ export class ApiError extends HttpException {
     details?: unknown,
     correlationId?: string,
   ) {
-    super({ errorCode, message, details, correlationId }, statusCode);
+    const normalizedMessage =
+      typeof message === 'string' && message.trim()
+        ? message.trim()
+        : getDefaultErrorMessage(statusCode);
+    super(
+      {
+        errorCode,
+        message: normalizedMessage,
+        details,
+        correlationId,
+      },
+      statusCode,
+    );
     this.errorCode = errorCode;
     this.details = details;
     this.correlationId = correlationId;

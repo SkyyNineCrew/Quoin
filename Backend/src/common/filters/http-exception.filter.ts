@@ -8,7 +8,12 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { randomUUID as uuidv4 } from 'crypto';
-import { ApiError, ApiErrorBody, ApiErrorCode } from '../exceptions/api-error.exception';
+import {
+  ApiError,
+  ApiErrorBody,
+  ApiErrorCode,
+  getDefaultErrorMessage,
+} from '../exceptions/api-error.exception';
 
 /**
  * Global exception filter that converts any thrown exception into the
@@ -87,11 +92,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // ── 1. Our own typed ApiError ────────────────────────────────────────────
     if (exception instanceof ApiError) {
+      const status = exception.getStatus();
       return {
         success: false,
-        statusCode: exception.getStatus(),
+        statusCode: status,
         errorCode: exception.errorCode,
-        message: exception.message,
+        message: this.normalizeMessage(
+          exception.message,
+          getDefaultErrorMessage(status),
+        ),
         details: exception.details ?? null,
         correlationId: exception.correlationId ?? correlationId,
         timestamp,
@@ -103,28 +112,44 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
       const res = exception.getResponse();
+      const defaultMessage = getDefaultErrorMessage(status);
 
       // ValidationPipe returns { message: string[], statusCode, error }
-      let message: string;
+      let rawMessage: unknown;
       let details: unknown = null;
 
       if (typeof res === 'object' && res !== null) {
         const resObj = res as Record<string, unknown>;
-        message = Array.isArray(resObj.message)
-          ? (resObj.message as string[]).join('; ')
-          : String(resObj.message ?? exception.message);
-        if (Array.isArray(resObj.message) && resObj.message.length > 1) {
-          details = resObj.message;
+        rawMessage = resObj.message;
+        if (Array.isArray(resObj.message)) {
+          const messages = resObj.message
+            .map((item) => this.normalizeMessage(item, ''))
+            .filter(Boolean);
+          if (messages.length > 0) {
+            rawMessage = messages.join('; ');
+            details = messages;
+          } else {
+            rawMessage = undefined;
+          }
+        } else if (resObj.details !== undefined) {
+          details = resObj.details;
         }
       } else {
-        message = String(res);
+        rawMessage = res;
       }
+
+      // Never expose internal details for server-side failures.
+      const message =
+        status >= 500
+          ? defaultMessage
+          : this.normalizeMessage(rawMessage ?? exception.message, defaultMessage);
 
       return {
         success: false,
         statusCode: status,
         errorCode: this.httpStatusToErrorCode(status),
-        message,
+        message:
+          message === 'Http Exception' ? defaultMessage : message,
         details,
         correlationId,
         timestamp,
@@ -133,19 +158,33 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     // ── 3. Unexpected / unhandled error ──────────────────────────────────────
-    const isProduction = process.env.NODE_ENV === 'production';
     return {
       success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       errorCode: ApiErrorCode.INTERNAL_SERVER_ERROR,
-      message: isProduction
-        ? 'An unexpected error occurred. Please try again later.'
-        : (exception instanceof Error ? exception.message : String(exception)),
+      message: getDefaultErrorMessage(HttpStatus.INTERNAL_SERVER_ERROR),
       details: null,
       correlationId,
       timestamp,
       path,
     };
+  }
+
+  private normalizeMessage(value: unknown, fallback: string): string {
+    if (value === undefined || value === null) {
+      return fallback;
+    }
+
+    const raw = Array.isArray(value)
+      ? value.map((item) => String(item)).join('; ')
+      : String(value);
+    const sanitized = raw
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*at\s/.test(line))
+      .join(' ')
+      .trim();
+
+    return sanitized || fallback;
   }
 
   private httpStatusToErrorCode(status: number): ApiErrorCode {
