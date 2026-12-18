@@ -55,8 +55,8 @@ describe('AI Provider Integration', () => {
         { provide: 'REDIS_CLIENT', useValue: null },
         { provide: RedisService, useValue: mockRedisService },
         { provide: ConfigService, useValue: mockConfig },
-        { provide: AI_PROVIDER, useClass: OpenAiProvider },
-        { provide: AI_FALLBACK_PROVIDER, useClass: FallbackProvider },
+        { provide: AI_PROVIDER, useExisting: OpenAiProvider },
+        { provide: AI_FALLBACK_PROVIDER, useExisting: FallbackProvider },
       ],
     }).compile();
 
