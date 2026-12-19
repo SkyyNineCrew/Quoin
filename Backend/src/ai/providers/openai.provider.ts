@@ -54,15 +54,29 @@ export class OpenAiProvider implements AiProvider, OnModuleInit {
         },
       );
 
-      const response: unknown = res.data.choices?.[0]?.message?.content;
+      const response: unknown = res?.data?.choices?.[0]?.message?.content;
       if (typeof response !== 'string' || !response.trim()) {
-        throw new Error('AI provider returned no text');
+        throw new Error(
+          'AI provider returned malformed response: missing response text',
+        );
       }
+
+      const tokensUsed: unknown = res?.data?.usage?.total_tokens;
+      if (
+        typeof tokensUsed !== 'number' ||
+        !Number.isFinite(tokensUsed) ||
+        tokensUsed < 0
+      ) {
+        throw new Error(
+          'AI provider returned malformed response: missing token usage',
+        );
+      }
+
       this.recordSuccess();
 
       return {
         response,
-        tokensUsed: res.data.usage?.total_tokens ?? 0,
+        tokensUsed,
       };
     } catch (err) {
       this.recordFailure();
