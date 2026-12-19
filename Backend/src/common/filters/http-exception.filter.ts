@@ -8,7 +8,12 @@ import {
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { randomUUID as uuidv4 } from 'crypto';
-import { ApiError, ApiErrorBody, ApiErrorCode } from '../exceptions/api-error.exception';
+import {
+  ApiError,
+  ApiErrorBody,
+  ApiErrorCode,
+  getDefaultErrorMessage,
+} from '../exceptions/api-error.exception';
 
 /**
  * Global exception filter that converts any thrown exception into the
@@ -87,11 +92,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     // ── 1. Our own typed ApiError ────────────────────────────────────────────
     if (exception instanceof ApiError) {
+      const status = exception.getStatus();
       return {
         success: false,
-        statusCode: exception.getStatus(),
+        statusCode: status,
         errorCode: exception.errorCode,
-        message: exception.message,
+        message: this.normalizeMessage(
+          exception.message,
+          getDefaultErrorMessage(status),
+        ),
         details: exception.details ?? null,
         correlationId: exception.correlationId ?? correlationId,
         timestamp,
@@ -103,13 +112,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
       const res = exception.getResponse();
+      const defaultMessage = getDefaultErrorMessage(status);
 
       // ValidationPipe returns { message: string[], statusCode, error }
-      let message: string;
+      let rawMessage: unknown;
       let details: unknown = null;
 
       if (typeof res === 'object' && res !== null) {
         const resObj = res as Record<string, unknown>;
+        rawMessage = resObj.message;
         const fallbackMessage =
           this.defaultMessageForStatus(status) ?? 'Request failed';
 
@@ -117,6 +128,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
           const messages = resObj.message
             .map((item) => this.normalizeMessage(item, ''))
             .filter(Boolean);
+          if (messages.length > 0) {
+            rawMessage = messages.join('; ');
+            details = messages;
+          } else {
+            rawMessage = undefined;
+          }
+        } else if (resObj.details !== undefined) {
+          details = resObj.details;
+        }
+      } else {
+        rawMessage = res;
           message = messages.length > 0 ? messages.join('; ') : fallbackMessage;
           details = messages.length > 0 ? messages : null;
         } else {
@@ -133,11 +155,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
         );
       }
 
+      // Never expose internal details for server-side failures.
+      const message =
+        status >= 500
+          ? defaultMessage
+          : this.normalizeMessage(rawMessage ?? exception.message, defaultMessage);
+
       return {
         success: false,
         statusCode: status,
         errorCode: this.httpStatusToErrorCode(status),
-        message,
+        message:
+          message === 'Http Exception' ? defaultMessage : message,
         details,
         correlationId,
         timestamp,
@@ -161,6 +190,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       errorCode: ApiErrorCode.INTERNAL_SERVER_ERROR,
+      message: getDefaultErrorMessage(HttpStatus.INTERNAL_SERVER_ERROR),
       message: isProduction ? genericMessage : safeMessage,
       details: null,
       correlationId,

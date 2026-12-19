@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { AiService } from './ai.service';
@@ -7,6 +8,7 @@ import { QuotaService } from './quota/quota.service';
 import { FallbackProvider } from './providers/fallback.provider';
 import { OpenAiProvider } from './providers/openai.provider';
 import { AI_PROVIDER, AI_FALLBACK_PROVIDER } from './ai.provider';
+import type { AiProvider } from './ai.provider';
 import { RedisService } from '../redis/redis.service';
 
 jest.mock('axios', () => ({
@@ -18,8 +20,19 @@ describe('AI Provider Integration', () => {
   let moduleRef: TestingModule;
   let service: AiService;
   let openAiProvider: OpenAiProvider;
+  let fallbackProvider: AiProvider;
   let cacheService: AiCacheService;
   let quotaService: QuotaService;
+
+  const mockAxios = axios as unknown as { post: jest.Mock };
+  const mockRedisClient = {
+    get: jest.fn(),
+    incr: jest.fn(),
+    incrBy: jest.fn(),
+    expire: jest.fn(),
+  };
+  const mockRedisService = { client: mockRedisClient };
+
 
   const mockAxios = axios as unknown as { post: jest.Mock };
   const mockRedisClient = {
@@ -62,6 +75,7 @@ describe('AI Provider Integration', () => {
 
     service = moduleRef.get<AiService>(AiService);
     openAiProvider = moduleRef.get<OpenAiProvider>(OpenAiProvider);
+    fallbackProvider = moduleRef.get<AiProvider>(AI_FALLBACK_PROVIDER);
     cacheService = moduleRef.get<AiCacheService>(AiCacheService);
     quotaService = moduleRef.get<QuotaService>(QuotaService);
   });
@@ -97,7 +111,7 @@ describe('AI Provider Integration', () => {
       userId: undefined,
     });
 
-    expect(result.response).toBeDefined();
+    expect(result.response).toBe('cached response');
   });
 
   it('returns degraded response when all providers fail', async () => {
@@ -111,6 +125,7 @@ describe('AI Provider Integration', () => {
     });
 
     expect(result.response).toContain('unavailable');
+    expect(result.degraded).toBe(true);
   });
 
   it('opens circuit after 5 consecutive failures', async () => {
@@ -139,6 +154,153 @@ describe('AI Provider Integration', () => {
     expect(second.cached).toBe(true);
   });
 
+  describe('batch validation', () => {
+    it('rejects an empty batch without dispatching provider calls', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+
+      await expect(service.handleBatch([])).rejects.toThrow(BadRequestException);
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-array batch input without dispatching provider calls', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+
+      await expect(
+        service.handleBatch(undefined as unknown as string[]),
+      ).rejects.toThrow(/non-empty array/);
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects batches larger than the maximum size', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+      const prompts = Array.from({ length: 11 }, (_, index) => `prompt ${index}`);
+
+      await expect(service.handleBatch(prompts)).rejects.toThrow(
+        /at most 10 prompts/,
+      );
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects mixed valid and invalid prompts before any provider dispatch', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+      const assertQuotaSpy = jest.spyOn(quotaService, 'assertQuota');
+
+      await expect(
+        service.handleBatch(['valid prompt', '   ', 'another prompt'], 'user-1'),
+      ).rejects.toThrow(/prompts\[1\] must not be empty/);
+
+      expect(generateSpy).not.toHaveBeenCalled();
+      expect(assertQuotaSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-string and overlong prompts before dispatching', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+
+      await expect(
+        service.handleBatch(['valid', { text: 'bad' } as unknown as string]),
+      ).rejects.toThrow(/prompts\[1\] must not be empty/);
+
+      await expect(
+        service.handleBatch(['x'.repeat(4001)]),
+      ).rejects.toThrow(/at most 4000 characters/);
+
+      await expect(
+        service.handleBatch(['<script>alert(1)</script>   ']),
+      ).rejects.toThrow(/must not be empty/);
+
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid user id before dispatching', async () => {
+      const generateSpy = jest.spyOn(openAiProvider, 'generate');
+
+      await expect(service.handleBatch(['valid prompt'], 'bad user')).rejects.toThrow(
+        /userId is invalid/,
+      );
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('processes a valid batch and returns all results', async () => {
+      const generateSpy = jest
+        .spyOn(openAiProvider, 'generate')
+        .mockResolvedValue({ response: 'Batch OK', tokensUsed: 3 });
+
+      const results = await service.handleBatch(['  first  ', 'second']);
+
+      expect(results).toHaveLength(2);
+      expect(results[0].response).toBe('Batch OK');
+      expect(results[1].response).toBe('Batch OK');
+      expect(generateSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('sanitized fallback logging', () => {
+    it('logs provider errors without prompt contents or secrets', async () => {
+      const prompt = 'private prompt content from user';
+      const providerError = new Error(
+        `upstream failed for "${prompt}" using Bearer tok_live_123 and sk-live-secret-123 api_key=raw-secret`,
+      );
+      jest
+        .spyOn(fallbackProvider, 'generate')
+        .mockRejectedValue(providerError);
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const result = await service.handlePrompt({ prompt });
+
+      expect(result).toEqual({
+        response: expect.stringContaining('unavailable'),
+        degraded: true,
+      });
+      expect(errorSpy).toHaveBeenCalled();
+      const logged = errorSpy.mock.calls
+        .map((call) => call.map((part) => String(part)).join(' '))
+        .join(' ');
+
+      expect(logged).toContain('upstream failed');
+      expect(logged).not.toContain(prompt);
+      expect(logged).not.toContain('tok_live_123');
+      expect(logged).not.toContain('sk-live-secret-123');
+      expect(logged).not.toContain('raw-secret');
+    });
+  });
+
+  describe('cache key normalization', () => {
+    it('treats whitespace-only prompt differences as the same cache key', () => {
+      expect(cacheService.buildKey('hello   world', 'gpt-4')).toBe(
+        cacheService.buildKey('  hello\nworld  ', 'gpt-4'),
+      );
+    });
+
+    it('keeps punctuation differences distinct', () => {
+      expect(cacheService.buildKey('hello, world', 'gpt-4')).not.toBe(
+        cacheService.buildKey('hello world', 'gpt-4'),
+      );
+    });
+
+    it('keeps different and normalized model values unambiguous', () => {
+      expect(cacheService.buildKey('same prompt', 'gpt-4')).not.toBe(
+        cacheService.buildKey('same prompt', 'gpt-4o'),
+      );
+      expect(cacheService.buildKey('same prompt', '  gpt-4  ')).toBe(
+        cacheService.buildKey('same prompt', 'gpt-4'),
+      );
+      expect(cacheService.buildKey('same prompt', 'org:model')).not.toBe(
+        cacheService.buildKey('same prompt', 'org'),
+      );
+    });
+
+    it('reuses cached results for whitespace-equivalent prompts', async () => {
+      const generateSpy = jest
+        .spyOn(openAiProvider, 'generate')
+        .mockResolvedValue({ response: 'normalized-answer', tokensUsed: 2 });
+
+      await service.handlePrompt({ prompt: 'hello   world' });
+      const second = await service.handlePrompt({ prompt: ' hello\nworld ' });
+
+      expect(second.cached).toBe(true);
+      expect(generateSpy).toHaveBeenCalledTimes(1);
   describe('quota accounting', () => {
     it('does not record usage when the provider fails', async () => {
       const recordSpy = jest
