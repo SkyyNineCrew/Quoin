@@ -47,6 +47,26 @@ export class JwtAuthService {
     private readonly maskingService: SecretsMaskingService,
   ) {}
 
+  private getConfiguredClaims(): { issuer?: string; audience?: string | string[] } {
+    const issuer = this.configService.get<string>('JWT_ISSUER');
+    const audienceValue = this.configService.get<string>('JWT_AUDIENCE');
+    const audiences = audienceValue
+      ?.split(',')
+      .map((audience) => audience.trim())
+      .filter(Boolean);
+    const audience =
+      audiences && audiences.length > 0
+        ? audiences.length === 1
+          ? audiences[0]
+          : audiences
+        : undefined;
+
+    return {
+      ...(issuer ? { issuer } : {}),
+      ...(audience ? { audience } : {}),
+    };
+  }
+
   generateAccessToken(userId: string, walletId?: string): string {
     const payload: JwtPayload = {
       sub: userId,
@@ -55,6 +75,7 @@ export class JwtAuthService {
 
     return this.jwtService.sign(payload, {
       expiresIn: this.configService.get('JWT_ACCESS_EXPIRATION', '15m'),
+      ...this.getConfiguredClaims(),
     });
   }
 
@@ -92,7 +113,10 @@ export class JwtAuthService {
 
   validateAccessToken(token: string): JwtPayload {
     try {
-      const payload = this.jwtService.verify<JwtPayload>(token);
+      const payload = this.jwtService.verify<JwtPayload>(
+        token,
+        this.getConfiguredClaims(),
+      );
       return payload;
     } catch (error) {
       // Mask the raw exception message — it may contain parts of the token

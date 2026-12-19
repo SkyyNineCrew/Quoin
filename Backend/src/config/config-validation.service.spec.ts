@@ -557,5 +557,50 @@ describe('ConfigValidationService', () => {
         expect(maskingService.mask).toBeDefined();
       });
     });
+
+    describe('unknown configuration keys', () => {
+      const unknownKeys = ['JWT_SECRETT', 'DB_HOSTS', 'OPENAI_MODEL_NAME'];
+
+      afterEach(() => {
+        for (const key of unknownKeys) {
+          delete process.env[key];
+        }
+      });
+
+      it('rejects unknown keys and suggests the closest known key', () => {
+        (configService.get as jest.Mock).mockImplementation(
+          (key: string) => validEnvVars[key],
+        );
+        process.env.JWT_SECRETT = 'typo-secret';
+
+        expect(() => service.validate()).toThrow(
+          'Unknown configuration key "JWT_SECRETT". Did you mean "JWT_SECRET"?',
+        );
+      });
+
+      it('rejects unsupported keys in critical namespaces', () => {
+        (configService.get as jest.Mock).mockImplementation(
+          (key: string) => validEnvVars[key],
+        );
+        process.env.OPENAI_MODEL_NAME = 'unsupported';
+
+        expect(() => service.validate()).toThrow(
+          /Unknown configuration key "OPENAI_MODEL_NAME"/,
+        );
+      });
+
+      it('ignores unrelated environment variables outside critical namespaces', () => {
+        (configService.get as jest.Mock).mockImplementation(
+          (key: string) => validEnvVars[key],
+        );
+        process.env.UNRELATED_TEST_VARIABLE = 'ignored';
+
+        try {
+          expect(service.validate().success).toBe(true);
+        } finally {
+          delete process.env.UNRELATED_TEST_VARIABLE;
+        }
+      });
+    });
   });
 });

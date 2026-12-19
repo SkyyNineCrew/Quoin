@@ -96,4 +96,51 @@ describe('HttpExceptionFilter', () => {
       'age must be an integer',
     ]);
   });
+
+  it('maps single validation failures into the standard envelope without stack details', () => {
+    const { host, json } = createHost({
+      url: '/api/users',
+      correlationId: 'validation-id',
+      headers: {},
+    });
+
+    new HttpExceptionFilter().catch(
+      new BadRequestException({
+        message: ['email must be an email'],
+        error: 'Bad Request',
+        statusCode: 400,
+        stack: 'Error: validation failed\n    at ValidationPipe.transform',
+      }),
+      host,
+    );
+
+    const body = bodyOf(json);
+    expect(body).toMatchObject({
+      success: false,
+      statusCode: HttpStatus.BAD_REQUEST,
+      errorCode: ApiErrorCode.VALIDATION_ERROR,
+      message: 'email must be an email',
+      details: ['email must be an email'],
+      correlationId: 'validation-id',
+      path: '/api/users',
+    });
+    expect(typeof body.timestamp).toBe('string');
+    expect(body).not.toHaveProperty('stack');
+    expect(JSON.stringify(body)).not.toContain('ValidationPipe.transform');
+  });
+
+  it('does not expose stack details for unexpected errors', () => {
+    const { host, json } = createHost({ url: '/api/fail', headers: {} });
+    const error = new Error('database exploded\n    at handler (/app/src/db.ts:1:1)');
+    error.stack = `Error: database exploded\n    at handler (/app/src/db.ts:1:1)`;
+
+    new HttpExceptionFilter().catch(error, host);
+
+    const body = bodyOf(json);
+    expect(body.success).toBe(false);
+    expect(body.statusCode).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+    expect(body.errorCode).toBe(ApiErrorCode.INTERNAL_SERVER_ERROR);
+    expect(body).not.toHaveProperty('stack');
+    expect(JSON.stringify(body)).not.toContain('/app/src/db.ts');
+  });
 });

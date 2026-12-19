@@ -33,6 +33,16 @@ describe('AI Provider Integration', () => {
   };
   const mockRedisService = { client: mockRedisClient };
 
+
+  const mockAxios = axios as unknown as { post: jest.Mock };
+  const mockRedisClient = {
+    get: jest.fn(),
+    incr: jest.fn(),
+    incrBy: jest.fn(),
+    expire: jest.fn(),
+  };
+  const mockRedisService = { client: mockRedisClient };
+
   const mockConfig = {
     get: jest.fn((key: string) => {
       if (key === 'OPENAI_API_KEY') return 'test-key';
@@ -291,6 +301,127 @@ describe('AI Provider Integration', () => {
 
       expect(second.cached).toBe(true);
       expect(generateSpy).toHaveBeenCalledTimes(1);
+  describe('quota accounting', () => {
+    it('does not record usage when the provider fails', async () => {
+      const recordSpy = jest
+        .spyOn(quotaService, 'recordUsage')
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(openAiProvider, 'generate')
+        .mockRejectedValue(new Error('provider down'));
+
+      const result = await service.handlePrompt({
+        prompt: 'quota-failure-prompt',
+        userId: 'user-1',
+      });
+
+      expect(result.degraded).toBe(true);
+      expect(recordSpy).not.toHaveBeenCalled();
+      expect(mockRedisClient.incr).not.toHaveBeenCalled();
+      expect(mockRedisClient.incrBy).not.toHaveBeenCalled();
+    });
+
+    it('records usage after a successful provider result', async () => {
+      const recordSpy = jest
+        .spyOn(quotaService, 'recordUsage')
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(openAiProvider, 'generate')
+        .mockResolvedValue({ response: 'Hello', tokensUsed: 12 });
+
+      const result = await service.handlePrompt({
+        prompt: 'quota-success-prompt',
+        userId: 'user-1',
+      });
+
+      expect(result.response).toBe('Hello');
+      expect(recordSpy).toHaveBeenCalledWith('user-1', 12);
+    });
+  });
+
+  describe('fallback ordering', () => {
+    it('falls back to cache when primary returns an empty response', async () => {
+      jest
+        .spyOn(openAiProvider, 'generate')
+        .mockResolvedValue({ response: '   ', tokensUsed: 0 });
+      const cacheKey = cacheService.buildKey('empty-primary', 'fallback');
+      await cacheService.set(cacheKey, 'cached fallback');
+
+      const result = await service.handlePrompt({
+        prompt: 'empty-primary',
+        userId: undefined,
+      });
+
+      expect(result.response).toBe('cached fallback');
+    });
+
+    it('returns a degraded response when primary is empty and cache misses', async () => {
+      jest
+        .spyOn(openAiProvider, 'generate')
+        .mockResolvedValue({ response: '', tokensUsed: 0 });
+
+      const result = await service.handlePrompt({
+        prompt: 'empty-primary-no-cache',
+        userId: undefined,
+      });
+
+      expect(result.response).toContain('unavailable');
+      expect(result.degraded).toBe(true);
+    });
+  });
+
+  describe('malformed provider responses', () => {
+    it('rejects a response with missing message text', async () => {
+      mockAxios.post.mockResolvedValueOnce({
+        data: {
+          choices: [{ message: { content: '   ' } }],
+          usage: { total_tokens: 10 },
+        },
+      });
+
+      await expect(openAiProvider.generate('prompt')).rejects.toThrow(
+        'missing response text',
+      );
+      expect(openAiProvider.getCircuitState()).toBe('closed');
+    });
+
+    it('rejects a response with missing token usage metadata', async () => {
+      mockAxios.post.mockResolvedValueOnce({
+        data: {
+          choices: [{ message: { content: 'Hello' } }],
+        },
+      });
+
+      await expect(openAiProvider.generate('prompt')).rejects.toThrow(
+        'missing token usage',
+      );
+    });
+
+    it('rejects a response with non-numeric token usage metadata', async () => {
+      mockAxios.post.mockResolvedValueOnce({
+        data: {
+          choices: [{ message: { content: 'Hello' } }],
+          usage: { total_tokens: 'ten' },
+        },
+      });
+
+      await expect(openAiProvider.generate('prompt')).rejects.toThrow(
+        'missing token usage',
+      );
+    });
+
+    it('returns validated response and token usage', async () => {
+      mockAxios.post.mockResolvedValueOnce({
+        data: {
+          choices: [{ message: { content: 'Hello' } }],
+          usage: { total_tokens: 7 },
+        },
+      });
+
+      await expect(openAiProvider.generate('prompt')).resolves.toEqual({
+        response: 'Hello',
+        tokensUsed: 7,
+      });
     });
   });
 });

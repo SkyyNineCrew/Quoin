@@ -121,6 +121,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
       if (typeof res === 'object' && res !== null) {
         const resObj = res as Record<string, unknown>;
         rawMessage = resObj.message;
+        const fallbackMessage =
+          this.defaultMessageForStatus(status) ?? 'Request failed';
+
         if (Array.isArray(resObj.message)) {
           const messages = resObj.message
             .map((item) => this.normalizeMessage(item, ''))
@@ -136,6 +139,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
         }
       } else {
         rawMessage = res;
+          message = messages.length > 0 ? messages.join('; ') : fallbackMessage;
+          details = messages.length > 0 ? messages : null;
+        } else {
+          message = this.normalizeMessage(
+            resObj.message ?? exception.message,
+            fallbackMessage,
+          );
+          details = resObj.details ?? null;
+        }
+      } else {
+        message = this.normalizeMessage(
+          res,
+          this.defaultMessageForStatus(status) ?? 'Request failed',
+        );
       }
 
       // Never expose internal details for server-side failures.
@@ -158,11 +175,23 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     // ── 3. Unexpected / unhandled error ──────────────────────────────────────
+    const isProduction = process.env.NODE_ENV === 'production';
+    const genericMessage =
+      'An unexpected error occurred. Please try again later.';
+    const rawMessage =
+      exception instanceof Error
+        ? exception.message
+        : typeof exception === 'string'
+          ? exception
+          : '';
+    const safeMessage = this.normalizeMessage(rawMessage, genericMessage);
+
     return {
       success: false,
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       errorCode: ApiErrorCode.INTERNAL_SERVER_ERROR,
       message: getDefaultErrorMessage(HttpStatus.INTERNAL_SERVER_ERROR),
+      message: isProduction ? genericMessage : safeMessage,
       details: null,
       correlationId,
       timestamp,
@@ -185,6 +214,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
       .trim();
 
     return sanitized || fallback;
+  }
+
+  private defaultMessageForStatus(status: number): string | undefined {
+    const messages: Record<number, string> = {
+      400: 'Bad Request',
+      401: 'Unauthorized',
+      403: 'Forbidden',
+      404: 'Not Found',
+      409: 'Conflict',
+      422: 'Unprocessable Entity',
+      429: 'Too many requests. Please slow down.',
+      500: 'An unexpected error occurred. Please try again later.',
+    };
+    return messages[status];
   }
 
   private httpStatusToErrorCode(status: number): ApiErrorCode {
