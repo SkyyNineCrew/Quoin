@@ -19,6 +19,8 @@ import { MarketDataModule } from './market-data/market-data.module';
 import { AiModule } from './ai/ai.module';
 
 import { RolesGuard } from './guards/roles.guard';
+import { ThrottleGuard } from './throttle/throttle.guard';
+import { AuditInterceptor } from './audit/audit.interceptor';
 import { ConfigValidationService } from './config/config-validation.service';
 import { StartupValidationService } from './config/startup-validation.service';
 import { ConfigModule } from './config/config.module';
@@ -97,12 +99,30 @@ import { validateEnvironment } from './config/environment-validation';
     StartupValidationService,
 
     /**
+     * Global rate limiting — applies to every HTTP endpoint and WebSocket
+     * message. Uses the exported ThrottleGuard instance so its
+     * ThrottleService dependency resolves from ThrottleModule.
+     */
+    {
+      provide: APP_GUARD,
+      useExisting: ThrottleGuard,
+    },
+
+    /**
      * Global RBAC enforcement
      * Applies @Roles() checks across all controllers
      */
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+
+    /**
+     * Audit all mutating HTTP requests.
+     */
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AuditInterceptor,
     },
 
     /**

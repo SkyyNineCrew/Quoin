@@ -3,7 +3,6 @@ import { INestApplication, Logger, ValidationPipe, VersioningType } from '@nestj
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { RedisIoAdapter } from './websocket/redis-io.adapter';
-import { ThrottleGuard } from './throttle/throttle.guard';
 import { ConfigValidationService } from './config/config-validation.service';
 import { StartupValidationService } from './config/startup-validation.service';
 import { SecretsMaskingService } from './config/secrets-masking.service';
@@ -170,8 +169,7 @@ async function bootstrap() {
   await redisIoAdapter.connectToRedis();
   app.useWebSocketAdapter(redisIoAdapter);
 
-  // Global guards
-  app.useGlobalGuards(app.get(ThrottleGuard));
+  // Global rate limiting is registered through APP_GUARD in AppModule.
 
   // ── Start listening ───────────────────────────────────────────────────────
   const port = process.env.PORT ?? 3000;
