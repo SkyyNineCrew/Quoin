@@ -15,15 +15,42 @@ export class FallbackProvider implements AiProvider {
   async generate(prompt: string): Promise<{ response: string; tokensUsed: number }> {
     // 1. Try primary provider
     try {
-      return await this.primary.generate(prompt);
+      const result = await this.primary.generate(prompt);
+      if (
+        result &&
+        typeof result.response === 'string' &&
+        result.response.trim().length > 0
+      ) {
+        const tokensUsed =
+          typeof result.tokensUsed === 'number' &&
+          Number.isFinite(result.tokensUsed) &&
+          result.tokensUsed >= 0
+            ? result.tokensUsed
+            : 0;
+        return { response: result.response, tokensUsed };
+      }
+      this.logger.warn('Primary provider returned an empty response');
     } catch (primaryErr) {
-      this.logger.warn(`Primary provider failed: ${(primaryErr as Error).message}`);
+      const message =
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      this.logger.warn(
+        `Primary provider failed: ${this.sanitizeLogMessage(message, prompt)}`,
+      );
     }
 
     // 2. Try cache as secondary
     const cacheKey = this.cache.buildKey(prompt, 'fallback');
-    const cached = await this.cache.get(cacheKey);
-    if (cached) {
+    let cached: string | null = null;
+    try {
+      cached = await this.cache.get(cacheKey);
+    } catch (cacheErr) {
+      const message =
+        cacheErr instanceof Error ? cacheErr.message : String(cacheErr);
+      this.logger.warn(
+        `Fallback cache lookup failed: ${this.sanitizeLogMessage(message, prompt)}`,
+      );
+    }
+    if (typeof cached === 'string' && cached.trim().length > 0) {
       this.logger.warn('Serving stale cache as fallback');
       return { response: cached, tokensUsed: 0 };
     }
@@ -34,5 +61,15 @@ export class FallbackProvider implements AiProvider {
       response: 'AI service is temporarily unavailable. Please try again later.',
       tokensUsed: 0,
     };
+  }
+
+  private sanitizeLogMessage(message: string, prompt: string): string {
+    let safe = prompt
+      ? message.split(prompt).join('[redacted-prompt]')
+      : message;
+    safe = safe
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+      .replace(/sk-[A-Za-z0-9_-]+/g, '[redacted-key]');
+    return safe.slice(0, 500);
   }
 }
