@@ -11,6 +11,122 @@ export interface ValidationResult {
   warnings: string[];
 }
 
+const KNOWN_CONFIG_KEYS = [
+  'NODE_ENV',
+  'PORT',
+  'JWT_SECRET',
+  'JWT_ACCESS_EXPIRATION',
+  'JWT_REFRESH_EXPIRATION',
+  'JWT_ISSUER',
+  'JWT_AUDIENCE',
+  'DB_HOST',
+  'DB_PORT',
+  'DB_USERNAME',
+  'DB_PASSWORD',
+  'DB_DATABASE',
+  'REDIS_URL',
+  'REDIS_HOST',
+  'REDIS_PORT',
+  'REDIS_PASSWORD',
+  'REDIS_QUEUE_DB',
+  'REDIS_MAX_RETRIES',
+  'REDIS_RECONNECT_DELAY_MS',
+  'REDIS_CONNECT_TIMEOUT_MS',
+  'QUEUE_DEPLOY_CONTRACT_CONCURRENCY',
+  'QUEUE_PROCESS_TTS_CONCURRENCY',
+  'QUEUE_INDEX_MARKET_NEWS_CONCURRENCY',
+  'QUEUE_DEFAULT_ATTEMPTS',
+  'QUEUE_DEFAULT_BACKOFF_DELAY',
+  'QUEUE_KEEP_COMPLETED_JOBS',
+  'QUEUE_KEEP_FAILED_JOBS',
+  'QUEUE_DEBUG_LOGGING',
+  'QUEUE_EVENT_TRACKING',
+  'QUEUE_DLQ_RETENTION_DAYS',
+  'HORIZON_URL',
+  'STELLAR_RPC_URL',
+  'STELLAR_NETWORK_PASSPHRASE',
+  'STELLAR_MONITOR_ENABLED',
+  'WEBHOOK_SECRET_KEY',
+  'VAULT_ENABLED',
+  'VAULT_ADDR',
+  'VAULT_NAMESPACE',
+  'VAULT_TOKEN',
+  'AWS_SECRETS_MANAGER_ENABLED',
+  'RATE_LIMIT_LOGIN',
+  'RATE_LIMIT_REFRESH',
+  'RATE_LIMIT_API',
+  'RATE_LIMIT_WINDOW',
+  'LLM_API_KEY',
+  'LLM_BASE_URL',
+  'OPENAI_API_KEY',
+  'OPENAI_MODEL',
+  'AI_TIMEOUT_MS',
+  'SWAGGER_ENABLED',
+  'SWAGGER_PATH',
+  'DEBUG',
+  'LOG_LEVEL',
+  'SERVICE_NAME',
+  'CORS_ORIGINS',
+  'AWS_REGION',
+  'DATABASE_PATH',
+  'API_TOKEN_DEFAULT_EXPIRY_DAYS',
+  'STRIPE_SECRET_KEY',
+  'STRIPE_PUBLISHABLE_KEY',
+  'STARTUP_CHECK_TIMEOUT_MS',
+  'STARTUP_FAIL_ON_DB_ERROR',
+  'AUDIT_LOG_HMAC_KEY',
+  'AUDIT_LOG_RETENTION_DAYS',
+  'JAEGER_ENABLED',
+  'JAEGER_AGENT_HOST',
+  'JAEGER_AGENT_PORT',
+  'SAMPLING_RATE',
+  'MAX_AUDIO_UPLOAD_BYTES',
+  'PRESENCE_TTL_SECONDS',
+  'ROOM_TTL_SECONDS',
+  'HEARTBEAT_TTL_SECONDS',
+  'SOCKET_HEARTBEAT_TTL_SECONDS',
+  'ORPHAN_PURGE_INTERVAL_MS',
+  'ORPHAN_SWEEP_INTERVAL_MS',
+] as const;
+
+const KNOWN_CONFIG_KEY_SET = new Set<string>(KNOWN_CONFIG_KEYS);
+
+const CRITICAL_CONFIG_PREFIXES = [
+  'JWT_',
+  'DB_',
+  'REDIS_',
+  'QUEUE_',
+  'HORIZON_',
+  'STELLAR_',
+  'WEBHOOK_',
+  'VAULT_',
+  'AWS_SECRETS_',
+  'RATE_LIMIT_',
+  'LLM_',
+  'OPENAI_',
+  'AI_',
+  'SWAGGER_',
+  'CORS_',
+  'STARTUP_',
+  'AUDIT_LOG_',
+  'JAEGER_',
+  'PRESENCE_',
+  'ROOM_',
+  'HEARTBEAT_',
+  'SOCKET_HEARTBEAT_',
+  'ORPHAN_',
+  'MAX_AUDIO_',
+  'SAMPLING_',
+] as const;
+
+const CRITICAL_CONFIG_EXACT_KEYS = new Set<string>([
+  'NODE_ENV',
+  'PORT',
+  'DEBUG',
+  'LOG_LEVEL',
+  'SERVICE_NAME',
+]);
+
 @Injectable()
 export class ConfigValidationService {
   private readonly logger = new Logger(ConfigValidationService.name);
@@ -31,6 +147,9 @@ export class ConfigValidationService {
 
     // Build env vars object from ConfigService
     const envVars = this.buildEnvVarsMap();
+
+    // Reject misspelled or unsupported keys from the configuration namespaces.
+    errors.push(...this.findUnknownCriticalKeys());
 
     // Class-validator against ConfigDto schema
     const configDto = plainToInstance(ConfigDto, envVars, {
@@ -200,6 +319,71 @@ export class ConfigValidationService {
       envVars[key] = this.configService.get(key);
     }
     return envVars;
+  }
+
+  private findUnknownCriticalKeys(): string[] {
+    const errors: string[] = [];
+
+    for (const key of Object.keys(process.env)) {
+      if (KNOWN_CONFIG_KEY_SET.has(key)) {
+        continue;
+      }
+
+      const isCritical =
+        CRITICAL_CONFIG_EXACT_KEYS.has(key) ||
+        CRITICAL_CONFIG_PREFIXES.some((prefix) => key.startsWith(prefix));
+
+      if (!isCritical) {
+        continue;
+      }
+
+      const suggestion = this.closestKnownConfigKey(key);
+      errors.push(
+        `Unknown configuration key "${key}"` +
+          (suggestion ? `. Did you mean "${suggestion}"?` : ' is not supported'),
+      );
+    }
+
+    return errors.sort();
+  }
+
+  private closestKnownConfigKey(unknownKey: string): string | undefined {
+    let closest: string | undefined;
+    let closestDistance = Number.POSITIVE_INFINITY;
+
+    for (const knownKey of KNOWN_CONFIG_KEYS) {
+      const distance = this.editDistance(unknownKey, knownKey);
+      if (distance < closestDistance) {
+        closest = knownKey;
+        closestDistance = distance;
+      }
+    }
+
+    return closestDistance <= 4 ? closest : undefined;
+  }
+
+  private editDistance(a: string, b: string): number {
+    const rows = a.length + 1;
+    const cols = b.length + 1;
+    const matrix: number[][] = Array.from({ length: rows }, () =>
+      new Array<number>(cols).fill(0),
+    );
+
+    for (let i = 0; i < rows; i++) matrix[i][0] = i;
+    for (let j = 0; j < cols; j++) matrix[0][j] = j;
+
+    for (let i = 1; i < rows; i++) {
+      for (let j = 1; j < cols; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        matrix[i][j] = Math.min(
+          matrix[i - 1][j] + 1,
+          matrix[i][j - 1] + 1,
+          matrix[i - 1][j - 1] + cost,
+        );
+      }
+    }
+
+    return matrix[a.length][b.length];
   }
 
   /**

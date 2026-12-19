@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { Role } from '../auth/roles.enum';
+import { RBAC_CONFIG } from '../auth/rbac.config';
 import {
   ForbiddenError,
   InsufficientRoleError,
@@ -38,8 +39,16 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenError('User role not found');
     }
 
-    if (!requiredRoles.includes(user.role)) {
-      throw new InsufficientRoleError(requiredRoles, user.role);
+    const role = user.role as Role;
+    if (
+      !Object.prototype.hasOwnProperty.call(RBAC_CONFIG, role) ||
+      !Array.isArray(RBAC_CONFIG[role])
+    ) {
+      throw new ForbiddenError('User role has no permission mapping');
+    }
+
+    if (!requiredRoles.includes(role)) {
+      throw new InsufficientRoleError(requiredRoles, role);
     }
 
     return true;
