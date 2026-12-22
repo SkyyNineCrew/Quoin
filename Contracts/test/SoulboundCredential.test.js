@@ -248,6 +248,39 @@ describe("SoulboundCredential", function () {
       expect(await sbt.expiration(TOKEN_ID)).to.equal(newExpiry);
     });
 
+    it("should allow renewal just before expiration", async () => {
+      const latestBlock = await ethers.provider.getBlock("latest");
+      const expTime = latestBlock.timestamp + 100;
+      const newExpiry = expTime + 86400;
+      await sbt.issue(alice.address, TOKEN_ID, expTime);
+      await ethers.provider.send("evm_setNextBlockTimestamp", [expTime - 1]);
+
+      await expect(sbt.renew(TOKEN_ID, newExpiry))
+        .to.emit(sbt, "CredentialRenewed")
+        .withArgs(TOKEN_ID, newExpiry);
+      expect(await sbt.expiration(TOKEN_ID)).to.equal(newExpiry);
+    });
+
+    it("should reject renewal at the expiration timestamp", async () => {
+      const latestBlock = await ethers.provider.getBlock("latest");
+      const expTime = latestBlock.timestamp + 100;
+      await sbt.issue(alice.address, TOKEN_ID, expTime);
+      await ethers.provider.send("evm_setNextBlockTimestamp", [expTime]);
+
+      await expect(sbt.renew(TOKEN_ID, expTime + 86400))
+        .to.be.revertedWith("SBT: credential expired");
+    });
+
+    it("should reject renewal just after expiration", async () => {
+      const latestBlock = await ethers.provider.getBlock("latest");
+      const expTime = latestBlock.timestamp + 100;
+      await sbt.issue(alice.address, TOKEN_ID, expTime);
+      await ethers.provider.send("evm_setNextBlockTimestamp", [expTime + 1]);
+
+      await expect(sbt.renew(TOKEN_ID, expTime + 86400))
+        .to.be.revertedWith("SBT: credential expired");
+    });
+
     it("should emit CredentialRenewed", async () => {
       await sbt.issue(alice.address, TOKEN_ID, FUTURE);
       const newExpiry = FUTURE + 86400;

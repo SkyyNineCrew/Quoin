@@ -115,8 +115,10 @@ contract SoulboundCredential is ERC721, Ownable {
         }
     }
 
-    /// @dev Issuer can renew by extending or resetting the expiration window.
-    ///      Cannot renew a revoked credential – use `reissue` instead.
+    /// @dev Issuer can renew by extending or resetting the expiration window,
+    ///      but only while the credential is active. The credential expires at
+    ///      `expiration[tokenId]` itself, so renewal must occur strictly before
+    ///      that timestamp. Cannot renew a revoked credential – use `reissue` instead.
     function renew(uint256 tokenId, uint64 newExpiresAt) external onlyOwner onlyActive(tokenId) {
         expiration[tokenId] = newExpiresAt;
         emit CredentialRenewed(tokenId, newExpiresAt);
